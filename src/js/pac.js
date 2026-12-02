@@ -381,6 +381,8 @@ function pacLineas(txt){
       let b = a; while (b < toks.length && /^\d+$/.test(toks[b].v) && (b === a || /^[\s:\-/]+$/.test(l.slice(toks[b - 1].f, toks[b].i)))) b++;
       if (b - a >= 7) for (let k = a; k + 7 <= b; k++) {
         const n = toks.slice(k, k + 7).map(x => Number(x.v)); if (n[0] < 1 || n[0] > 52 || !n[1] || n[1] > 999 || n[4] < 1 || n[5] < 1) continue;
+        /* Fuera: numeración de columnas (1 2 3 4 5 6 7…), que no es un recinto */
+        if (n.every((v, j) => !j || v === n[j - 1] + 1)) continue;
         const pts = (n[2] === 0) * 4 + (n[3] === 0) * 4 + (n[2] < 100) * 2 + (n[3] < 100) * 2 + (k + 7 === b) * 1 + ([2, 13, 16, 19, 45].includes(n[0])) * 1;
         mejor.push({pts, n, fin: toks[k + 6].f});
       }
@@ -389,9 +391,13 @@ function pacLineas(txt){
     return mejor.sort((x, y) => y.pts - x.pts)[0];
   };
   /* Renglones sueltos solo con texto en mayúsculas: suelen ser un nombre de cultivo partido en dos líneas */
-  const ls = txt.split(/\r?\n/).map(l => l.trim()), ws = ls.map(ventana), suelto = i => i >= 0 && i < ls.length && !ws[i] && /^[A-ZÁÉÍÓÚÜÑ][A-ZÁÉÍÓÚÜÑ .,\-/]{2,40}$/.test(ls[i]);
+  /* Títulos de apartado y de tabla de la declaración: nunca son parte del nombre de un cultivo */
+  const titulo = /^(TOTAL|ECORREG|ECO ?REG|DECLARACI|RELACI|SOLICITUD|AYUDA|DATOS|P[AÁ]GINA|HOJA|RESUMEN|SUPERFICIE|L[IÍ]NEA|RECINTO|PRODUCTO|CULTIVO|ANEXO|PLAN|COMPROMISO|PASTOS|REGIMEN|RÉGIMEN|PAGO|INTERVENCI|PR[AÁ]CTICA|USO|SIGPAC|CAMPA[NÑ]A|PROVINCIA|MUNICIPIO|OBSERVACION|FIRMA|CONTINUA|CONTINÚA)/;
+  const ls = txt.split(/\r?\n/).map(l => l.trim()), ws = ls.map(ventana), suelto = i => i >= 0 && i < ls.length && !ws[i] && /^[A-ZÁÉÍÓÚÜÑ][A-ZÁÉÍÓÚÜÑ .,\-/]{2,40}$/.test(ls[i]) && !titulo.test(ls[i]);
   for (let i = 0; i < ls.length; i++) {
     const l = ls[i], w = ws[i]; if (!w) continue;
+    /* Un recinto de verdad trae siempre su superficie o su uso SIGPAC detrás de la referencia */
+    { const r0 = l.slice(w.fin); if (!/\d+[.,]\d+/.test(r0) && !(r0.match(/\b[A-Z]{2}\b/g) || []).some(c => SIG_USOS[c] || pacUsoOpc(c))) continue; }
     const [prov, mun, ag, zona, pol, par, rec] = w.n;
     const resto = l.slice(w.fin);
     const uso = (resto.match(/\b([A-Z]{2})\b/g) || []).find(c => SIG_USOS[c] || pacUsoOpc(c)) || "";
@@ -426,11 +432,30 @@ async function pacLeer(file){
 
 /* ---- Pantalla de importación ---- */
 const pacRefTxt = r => [r.prov, r.mun, r.ag, r.zona, r.pol, r.par, r.rec].map(x => x ?? "").join(":");
-const pacMisma = (p, r) => !p._demo && String(p.poligono) === String(r.pol) && String(p.parcela) === String(r.par) && String(p.recinto ?? "") === String(r.rec ?? "") && (!p.municipio || r.mun == null || pacNorm(p.municipio) === pacNorm(r.mun));
+/* Compara números como números («012» = «12») y no confunde un vacío con un 0 */
+const pacIgual = (a, b) => { const x = pacNorm(a), y = pacNorm(b); return /^\d+$/.test(x) && /^\d+$/.test(y) ? Number(x) === Number(y) : x === y; };
+const pacVacio = v => v == null || String(v).trim() === "";
+/* El municipio puede estar como nombre («Albacete») en la app y como código (3) en la PAC: solo se compara si los dos son del mismo tipo */
+const pacMunIgual = (a, b) => { if (pacVacio(a) || pacVacio(b)) return true; const da = /^\d+$/.test(pacNorm(a)), db = /^\d+$/.test(pacNorm(b)); return da !== db || pacIgual(a, b); };
+const pacMisma = (p, r, sinRec) => !p._demo && pacIgual(p.poligono, r.pol) && pacIgual(p.parcela, r.par) && pacMunIgual(p.municipio, r.mun) && (pacVacio(p.recinto) ? sinRec && !pacVacio(r.rec) : !pacVacio(r.rec) && pacIgual(p.recinto, r.rec));
 function pacAgrupar(rs){
   const g = new Map();
-  for (const r of rs) { const k = pacRefTxt(r); if (!g.has(k)) g.set(k, {...r, lineas: []}); const x = g.get(k); x.lineas.push(r); if (!x.geo && r.geo) x.geo = r.geo; if (!x.uso && r.uso) x.uso = r.uso; if (x.sups == null && r.sups != null) x.sups = r.sups; if (!x.nombre && r.nombre) x.nombre = r.nombre; if (!x.riego && r.riego) x.riego = r.riego; }
-  return [...g.values()].map(x => { const sd = x.lineas.reduce((a, l) => a + (l.supd || 0), 0); x.sup = sd || x.sups || (x.geo && typeof areaHa === "function" ? Math.round(areaHa(x.geo) * 10000) / 10000 : null); x.existe = DB.parcelas.find(p => pacMisma(p, x)) || null; return x; });
+  for (const r of rs) { const k = pacRefTxt(r); if (!g.has(k)) g.set(k, {...r, lineas: []}); const x = g.get(k);
+    /* La misma línea repetida en otro apartado del PDF (ecorregímenes, ayudas asociadas…) no es otro cultivo ni suma superficie */
+    if (!x.lineas.some(l => pacNorm(l.prod || l.prodc) === pacNorm(r.prod || r.prodc) && (l.supd ?? null) === (r.supd ?? null))) x.lineas.push(r);
+    if (!x.geo && r.geo) x.geo = r.geo; if (!x.uso && r.uso) x.uso = r.uso; if (x.sups == null && r.sups != null) x.sups = r.sups; if (!x.nombre && r.nombre) x.nombre = r.nombre; if (!x.riego && r.riego) x.riego = r.riego; }
+  const out = [...g.values()].map(x => {
+    let sd = x.lineas.reduce((a, l) => a + (l.supd || 0), 0);
+    /* Lo declarado no puede pasar de la superficie SIGPAC del recinto: si pasa, hay líneas repetidas */
+    if (x.sups > 0 && sd > x.sups * 1.02) sd = x.sups;
+    x.sup = sd ? Math.round(sd * 10000) / 10000 : x.sups || (x.geo && typeof areaHa === "function" ? Math.round(areaHa(x.geo) * 10000) / 10000 : null);
+    return x; });
+  /* Busca la parcela que ya existe; una parcela sin recinto en la app solo vale si en la PAC esa parcela tiene un único recinto */
+  for (const x of out) {
+    const unico = out.filter(o => pacIgual(o.pol, x.pol) && pacIgual(o.par, x.par) && pacIgual(o.mun ?? "", x.mun ?? "")).length === 1;
+    x.existe = DB.parcelas.find(p => pacMisma(p, x)) || (unico && DB.parcelas.find(p => pacMisma(p, x, true))) || null;
+  }
+  return out;
 }
 function pacDialogo(){
   const dlg = $("#dlg"), y = new Date().getFullYear();
