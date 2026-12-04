@@ -2463,7 +2463,12 @@ function pacPdfTexto(c, F){
       w += ((f.W?.[c] ?? f.dw ?? 500) / 1000 * fz + tc + (ch === " " && f.bytes === 1 ? tw : 0)) * th; }
     return [r, w]; };
   const avanza = w => { tm = mul([1,0,0,1,w,0], tm); };
-  const pon = (txt, w) => { const m = mul(tm, ctm), esc_ = Math.hypot(m[0], m[1]) || 1; if (txt) trozos.push({x: m[4], y: m[5], xe: m[4] + w * esc_ * Math.sign(m[0] || 1), em: fz * esc_, s: txt}); avanza(w); };
+  /* Cada trozo se coloca en su propio sentido de lectura: en las páginas apaisadas (tabla de recintos girada 90°)
+     el texto va de abajo arriba y los renglones están separados en horizontal, no en vertical */
+  const pon = (txt, w) => { const m = mul(tm, ctm), esc_ = Math.hypot(m[0], m[1]) || 1;
+    if (txt) { const a = Math.round(Math.atan2(m[1], m[0]) / (Math.PI / 2)) * (Math.PI / 2), c = Math.cos(a), sn = Math.sin(a), u = m[4] * c + m[5] * sn, v = -m[4] * sn + m[5] * c;
+      trozos.push({x: u, y: v, xe: u + w * esc_, em: fz * esc_, s: txt}); }
+    avanza(w); };
   const nl = () => { tlm = mul([1,0,0,1,0,-TL], tlm); tm = tlm.slice(); };
   while ((t = tok.exec(c))) {
     const v = t[0], num = i => Number(pila[pila.length - i]);
@@ -2666,23 +2671,57 @@ function pacLineas(txt){
   /* Renglones sueltos solo con texto en mayúsculas: suelen ser un nombre de cultivo partido en dos líneas */
   /* Títulos de apartado y de tabla de la declaración: nunca son parte del nombre de un cultivo */
   const titulo = /^(TOTAL|ECORREG|ECO ?REG|DECLARACI|RELACI|SOLICITUD|AYUDA|DATOS|P[AÁ]GINA|HOJA|RESUMEN|SUPERFICIE|L[IÍ]NEA|RECINTO|PRODUCTO|CULTIVO|ANEXO|PLAN|COMPROMISO|PASTOS|REGIMEN|RÉGIMEN|PAGO|INTERVENCI|PR[AÁ]CTICA|USO|SIGPAC|CAMPA[NÑ]A|PROVINCIA|MUNICIPIO|OBSERVACION|FIRMA|CONTINUA|CONTINÚA)/;
-  const ls = txt.split(/\r?\n/).map(l => l.trim()), ws = ls.map(ventana), suelto = i => i >= 0 && i < ls.length && !ws[i] && /^[A-ZÁÉÍÓÚÜÑ][A-ZÁÉÍÓÚÜÑ .,\-/]{2,40}$/.test(ls[i]) && !titulo.test(ls[i]);
+  /* El nombre del municipio puede ir entre su código y el agregado («45 85 LILLO 0 0 2 32 3»): se aparta para leer la referencia */
+  const nomMun = [];
+  const sinMun = (l, i) => l.replace(/(^|\s)(\d{1,2}\s+\d{1,3})\s+([A-ZÁÉÍÓÚÜÑ][A-ZÁÉÍÓÚÜÑ'.\- ]*?[A-ZÁÉÍÓÚÜÑ.])\s+(?=\d+\s+\d+\s+\d+\s+\d+\s+\d+\b)/, (m, a, b, c) => { nomMun[i] = c; return `${a}${b} `; });
+  const ls = txt.split(/\r?\n/).map((l, i) => sinMun(l.trim(), i)), ws = ls.map(ventana);
+  /* Renglón suelto en mayúsculas (sin letras aisladas como la «O» de un uso partido): parte del nombre del cultivo */
+  const suelto = i => i >= 0 && i < ls.length && !ws[i] && /^[A-ZÁÉÍÓÚÜÑ][A-ZÁÉÍÓÚÜÑ .,\-/]{2,40}$/.test(ls[i]) && !titulo.test(ls[i]) && !/(^|\s)[A-Z](\s|$)/.test(ls[i]);
+  /* Palabras en mayúsculas con que empieza un renglón vecino (el nombre del municipio partido: «CORRAL DE» / «ALMAGUER») */
+  const inicio = j => j >= 0 && j < ls.length && !ws[j] ? ((ls[j].match(/^(?:[A-ZÁÉÍÓÚÜÑ]{2,}(?:\s+|$))+/) || [""])[0].trim()) : "";
+  /* Palabras en mayúsculas de un renglón vecino (celdas partidas en varias líneas, como «BARBECHO / TRADICIONAL») */
+  const mayus = j => j >= 0 && j < ls.length && !ws[j] ? (ls[j].match(/(?<![\wÁÉÍÓÚÜÑáéíóúüñ])[A-ZÁÉÍÓÚÜÑ]{3,}(?![\wÁÉÍÓÚÜÑáéíóúüñ])/g) || []).filter(x => !titulo.test(x)) : [];
+  /* Uso SIGPAC partido en vertical («O» encima y «V» debajo) */
+  const letra = j => j >= 0 && j < ls.length && !ws[j] ? (ls[j].match(/(?:^|\s)([A-Z])(?=\s|$)/) || [])[1] || "" : "";
+  const filas = [];
   for (let i = 0; i < ls.length; i++) {
     const l = ls[i], w = ws[i]; if (!w) continue;
-    /* Un recinto de verdad trae siempre su superficie o su uso SIGPAC detrás de la referencia */
-    { const r0 = l.slice(w.fin); if (!/\d+[.,]\d+/.test(r0) && !(r0.match(/\b[A-Z]{2}\b/g) || []).some(c => SIG_USOS[c] || pacUsoOpc(c))) continue; }
-    const [prov, mun, ag, zona, pol, par, rec] = w.n;
     const resto = l.slice(w.fin);
-    const uso = (resto.match(/\b([A-Z]{2})\b/g) || []).find(c => SIG_USOS[c] || pacUsoOpc(c)) || "";
-    const dec = (resto.match(/\d+[.,]\d+/g) || []).map(pacNum).filter(x => x > 0 && x < 5000);
-    const palabras = resto.replace(/\b[A-Z]{2}\b/, " ").replace(/(^|\s)[SR](?=\s|$)/g, " ").match(/[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ.()\-/ ]{2,}/g) || [];
+    /* Un recinto de verdad trae siempre su superficie o su uso SIGPAC detrás de la referencia */
+    if (!/\d+[.,]\d+/.test(resto) && !(resto.match(/\b[A-Z]{2}\b/g) || []).some(c => SIG_USOS[c] || pacUsoOpc(c))) continue;
+    const [prov, mun, ag, zona, pol, par, rec] = w.n;
+    /* Tabla secundaria (líneas de ayuda): tras la referencia vienen códigos enteros y luego la superficie y la pendiente */
+    const sec = /^\s+\d+\s/.test(resto) && !/^\s+\d+[.,]\d/.test(resto);
+    let uso = (resto.match(/\b([A-Z]{2})\b/g) || []).find(c => SIG_USOS[c] || pacUsoOpc(c)) || "";
+    if (!uso && SIG_USOS[letra(i - 1) + letra(i + 1)]) uso = letra(i - 1) + letra(i + 1);
+    const dec = (resto.match(/\d+[.,]\d+/g) || []).map(pacNum).filter(x => x >= 0 && x < 5000);
+    const palabras = resto.replace(/\b[A-Z]{2}\b/, " ").replace(/(^|\s)[SR](?=\s|$)/g, " ").replace(/\bSIN VARIEDAD\b/g, " ").match(/[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ.()\-/ ]{2,}/g) || [];
     let prod = palabras.map(s => s.trim()).filter(s => s.replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/g, "").length >= 3 && !/^(si|no|secano|regadio|regadío|ha|has)$/i.test(s)).sort((a, b) => b.length - a.length)[0] || "";
     const centrado = j => ws[j] && suelto(j - 1) && suelto(j + 1);
-    if (centrado(i)) prod = [ls[i - 1], ls[i + 1], prod].filter(Boolean).join(" ");
+    let vecinos = false;
+    if (!sec && !prod) { prod = [...mayus(i - 1), ...mayus(i + 1)].join(" "); vecinos = true; }
+    else if (centrado(i)) prod = [ls[i - 1], ls[i + 1], prod].filter(Boolean).join(" ");
     else if (suelto(i + 1) && !centrado(i + 2)) prod = [prod, ls[i + 1]].filter(Boolean).join(" ");
     const riego = /regad[ií]o|(^|\s)R(\s|$)/i.test(resto) ? "Regadío" : /secano|(^|\s)S(\s|$)/.test(resto) ? "Secano" : "";
-    rs.push({prov, mun, ag, zona, pol, par, rec, supd: dec.length ? dec[dec.length - 1] : null, sups: dec.length > 1 ? dec[0] : null, uso, prod, prodc: "", var: "", riego, nombre: "", geo: null});
+    /* Superficies: en la tabla de recintos van seguidas tras la referencia (SIGPAC y declarada); en la secundaria solo la primera es superficie */
+    const supd = sec ? (dec[0] ?? null) : dec.length > 1 ? dec[1] : dec.length ? dec[0] : null, sups = sec ? null : dec.length > 1 ? dec[0] : null;
+    const munNom = nomMun[i] || (!vecinos && !sec && inicio(i - 1) && inicio(i + 1) && !titulo.test(inicio(i - 1)) ? `${inicio(i - 1)} ${inicio(i + 1)}` : "");
+    filas.push({i, vecinos, munNom, munFuerte: !!nomMun[i], r: {prov, mun, ag, zona, pol, par, rec, supd: supd || null, sups: sups || null, uso, prod: sec ? "" : prod, prodc: "", var: "", riego, nombre: "", geo: null}, sec});
   }
+  /* Las palabras de las celdas vecinas que también rodean a filas con su cultivo en la misma línea son del municipio u otra columna, no del cultivo */
+  const ajenas = new Set(filas.filter(f => !f.vecinos && !f.sec).flatMap(f => [...mayus(f.i - 1), ...mayus(f.i + 1)]));
+  for (const f of filas) if (f.vecinos) f.r.prod = f.r.prod.split(" ").filter(x => x && !ajenas.has(x)).join(" ");
+  /* Cultivo y variedad («OLIVO ARRONIZ» → olivo, variedad Arroniz) */
+  const ESPECIES = /^(OLIVO|OLIVAR|ALMENDRO|PISTACHO|PISTACHERO|NOGAL|VI[ÑN]A|VI[ÑN]EDO|CEREZO|MELOCOTONERO|ALBARICOQUERO|CIRUELO|MANZANO|PERAL|AVELLANO|ALGARROBO|HIGUERA|NARANJO|LIMONERO|MANDARINO|KAKI|CAQUI|GRANADO|AGUACATE|ENCINA|CASTA[ÑN]O)\b/;
+  for (const f of filas) { const m = f.r.prod.match(ESPECIES); if (m && f.r.prod.length > m[0].length) { f.r.var = f.r.prod.slice(m[0].length).trim(); f.r.prod = m[0]; } }
+  /* Nombre de cada municipio por su código: manda el que va en la misma línea; si no, el más repetido en las celdas vecinas */
+  const votos = {};
+  for (const f of filas) if (f.munNom) { const k = `${f.r.prov}:${f.r.mun}`, v = votos[k] = votos[k] || {}; v[f.munNom] = (v[f.munNom] || 0) + (f.munFuerte ? 100 : 1); }
+  const NOMBRE = n => n.toLowerCase().replace(/(^|[\s\-'(])([a-záéíóúüñ])/g, (m, a, b) => a + b.toUpperCase()).replace(/\b(De|Del|La|Las|Los|El|Y)\b/g, w => w.toLowerCase()).replace(/^./, c => c.toUpperCase());
+  for (const f of filas) { const v = votos[`${f.r.prov}:${f.r.mun}`]; if (v) { const [nom, n] = Object.entries(v).sort((a, b) => b[1] - a[1])[0]; if (n >= 2) f.r.munNom = NOMBRE(nom); } }
+  /* La tabla secundaria solo cuenta para recintos que no salen en la principal */
+  const prin = new Set(filas.filter(f => !f.sec).map(f => pacRefTxt(f.r)));
+  for (const f of filas) if (!f.sec || !prin.has(pacRefTxt(f.r))) rs.push(f.r);
   return rs;
 }
 async function pacLeer(file){
@@ -2710,13 +2749,13 @@ const pacIgual = (a, b) => { const x = pacNorm(a), y = pacNorm(b); return /^\d+$
 const pacVacio = v => v == null || String(v).trim() === "";
 /* El municipio puede estar como nombre («Albacete») en la app y como código (3) en la PAC: solo se compara si los dos son del mismo tipo */
 const pacMunIgual = (a, b) => { if (pacVacio(a) || pacVacio(b)) return true; const da = /^\d+$/.test(pacNorm(a)), db = /^\d+$/.test(pacNorm(b)); return da !== db || pacIgual(a, b); };
-const pacMisma = (p, r, sinRec) => !p._demo && pacIgual(p.poligono, r.pol) && pacIgual(p.parcela, r.par) && pacMunIgual(p.municipio, r.mun) && (pacVacio(p.recinto) ? sinRec && !pacVacio(r.rec) : !pacVacio(r.rec) && pacIgual(p.recinto, r.rec));
+const pacMisma = (p, r, sinRec) => !p._demo && pacIgual(p.poligono, r.pol) && pacIgual(p.parcela, r.par) && pacMunIgual(p.municipio, r.munNom || r.mun) && (pacVacio(p.recinto) ? sinRec && !pacVacio(r.rec) : !pacVacio(r.rec) && pacIgual(p.recinto, r.rec));
 function pacAgrupar(rs){
   const g = new Map();
   for (const r of rs) { const k = pacRefTxt(r); if (!g.has(k)) g.set(k, {...r, lineas: []}); const x = g.get(k);
     /* La misma línea repetida en otro apartado del PDF (ecorregímenes, ayudas asociadas…) no es otro cultivo ni suma superficie */
-    if (!x.lineas.some(l => pacNorm(l.prod || l.prodc) === pacNorm(r.prod || r.prodc) && (l.supd ?? null) === (r.supd ?? null))) x.lineas.push(r);
-    if (!x.geo && r.geo) x.geo = r.geo; if (!x.uso && r.uso) x.uso = r.uso; if (x.sups == null && r.sups != null) x.sups = r.sups; if (!x.nombre && r.nombre) x.nombre = r.nombre; if (!x.riego && r.riego) x.riego = r.riego; }
+    if (!x.lineas.some(l => pacNorm(l.prod || l.prodc) === pacNorm(r.prod || r.prodc) && pacNorm(l.var) === pacNorm(r.var) && (l.supd ?? null) === (r.supd ?? null))) x.lineas.push(r);
+    if (!x.geo && r.geo) x.geo = r.geo; if (!x.uso && r.uso) x.uso = r.uso; if (x.sups == null && r.sups != null) x.sups = r.sups; if (!x.nombre && r.nombre) x.nombre = r.nombre; if (!x.munNom && r.munNom) x.munNom = r.munNom; if (!x.riego && r.riego) x.riego = r.riego; }
   const out = [...g.values()].map(x => {
     let sd = x.lineas.reduce((a, l) => a + (l.supd || 0), 0);
     /* Lo declarado no puede pasar de la superficie SIGPAC del recinto: si pasa, hay líneas repetidas */
@@ -2764,7 +2803,7 @@ function pacMostrar(rs){
     ${PAC.filas.length - nuevas ? ` ${PAC.filas.length - nuevas} ya estaban en la app: solo se completará lo que les falte.` : ""}</p>
     ${puedeSig ? `<label class="muted" style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" id="pacSig" checked style="width:auto"> Buscar los contornos en el SIGPAC para verlos en el mapa (necesita internet)</label>` : ""}
     <div class="table-wrap" style="max-height:40vh"><table><thead><tr><th><input type="checkbox" id="pacTodos" checked aria-label="Marcar todos" style="width:auto"></th><th>Recinto (pol/par/rec)</th><th>Municipio</th><th>Superficie</th><th>Uso</th><th>Cultivo</th></tr></thead><tbody>
-    ${PAC.filas.map((r, i) => `<tr><td><input type="checkbox" class="pacSel" data-i="${i}" checked style="width:auto" aria-label="Importar"></td><td>${r.pol}/${r.par}/${r.rec ?? ""}${r.existe ? ` <span class="pill">ya está</span>` : ""}</td><td>${esc(r.mun ?? "")}</td><td class="num">${r.sup ? fnum(Math.round(r.sup * 10000) / 10000) + " ha" : ""}</td><td>${esc(r.uso)}</td><td class="wrap-cell">${esc([...new Set(r.lineas.map(l => l.prod || (l.prodc ? `Producto ${l.prodc}` : "")).filter(Boolean))].join(", "))}</td></tr>`).join("")}
+    ${PAC.filas.map((r, i) => `<tr><td><input type="checkbox" class="pacSel" data-i="${i}" checked style="width:auto" aria-label="Importar"></td><td>${r.pol}/${r.par}/${r.rec ?? ""}${r.existe ? ` <span class="pill">ya está</span>` : ""}</td><td>${esc(r.munNom || (r.mun ?? ""))}</td><td class="num">${r.sup ? fnum(Math.round(r.sup * 10000) / 10000) + " ha" : ""}</td><td>${esc(r.uso)}</td><td class="wrap-cell">${esc([...new Set(r.lineas.map(l => [l.prod || (l.prodc ? `Producto ${l.prodc}` : ""), l.var].filter(Boolean).join(" ")).filter(Boolean))].join(", "))}</td></tr>`).join("")}
     </tbody></table></div>`;
   ok.disabled = false; ok.textContent = `Importar ${PAC.filas.length}`;
 }
@@ -2798,6 +2837,10 @@ async function pacDeshacer(){
   DB.parcelas = DB.parcelas.filter(p => !ids.has(p.id)); DB.cultivos = DB.cultivos.filter(c => !cs.includes(c));
   await save(); pacDialogo(); render(); toast(`Quitadas ${ps.length} parcela${ps.length === 1 ? "" : "s"} importada${ps.length === 1 ? "" : "s"}${cs.length ? ` y ${cs.length} cultivo${cs.length === 1 ? "" : "s"}` : ""}. Ya puedes volver a importar.`);
 }
+/* Nombres en mayúsculas del PDF a escritura normal («OLIVO» → «Olivo») */
+const pacCap = t => { t = String(t || "").trim(); return t && t === t.toUpperCase() ? t.charAt(0) + t.slice(1).toLowerCase() : t; };
+const PAC_PROV = ["", "Álava", "Albacete", "Alicante", "Almería", "Ávila", "Badajoz", "Illes Balears", "Barcelona", "Burgos", "Cáceres", "Cádiz", "Castellón", "Ciudad Real", "Córdoba", "A Coruña", "Cuenca", "Girona", "Granada", "Guadalajara", "Gipuzkoa", "Huelva", "Huesca", "Jaén", "León", "Lleida", "La Rioja", "Lugo", "Madrid", "Málaga", "Murcia", "Navarra", "Ourense", "Asturias", "Palencia", "Las Palmas", "Pontevedra", "Salamanca", "Santa Cruz de Tenerife", "Cantabria", "Segovia", "Sevilla", "Soria", "Tarragona", "Teruel", "Toledo", "Valencia", "Valladolid", "Bizkaia", "Zamora", "Zaragoza", "Ceuta", "Melilla"];
+const pacProvNom = v => v == null || v === "" ? "" : /^\d+$/.test(String(v).trim()) && PAC_PROV[Number(v)] ? PAC_PROV[Number(v)] : String(v);
 async function pacImportar(){
   const camp = Number($("#pacCamp").value), cult = $("#pacCult").checked, sig = $("#pacSig")?.checked && navigator.onLine;
   const sel = [...document.querySelectorAll(".pacSel:checked")].map(c => PAC.filas[Number(c.dataset.i)]);
@@ -2817,20 +2860,20 @@ async function pacImportar(){
     let p = r.existe;
     if (p) {
       let cambia = false; const fija = (k, v) => { if ((p[k] == null || p[k] === "") && v != null && v !== "") { p[k] = v; cambia = true; } };
-      fija("recinto", r.rec); fija("municipio", r.mun != null ? String(r.mun) : ""); fija("provincia", r.prov != null ? String(r.prov) : ""); fija("superficie", r.sup ? Math.round(r.sup * 10000) / 10000 : null); fija("uso", usoOpc); fija("riego", riego);
+      fija("recinto", r.rec); if (r.munNom && /^\d+$/.test(String(p.municipio ?? "").trim())) { p.municipio = r.munNom; cambia = true; } fija("municipio", r.munNom || (r.mun != null ? String(r.mun) : "")); if (/^\d+$/.test(String(p.provincia ?? "").trim()) && PAC_PROV[Number(p.provincia)]) { p.provincia = PAC_PROV[Number(p.provincia)]; cambia = true; } fija("provincia", pacProvNom(r.prov)); fija("superficie", r.sup ? Math.round(r.sup * 10000) / 10000 : null); fija("uso", usoOpc); fija("riego", riego);
       if (!p.geo?.length && r.geo) { p.geo = r.geo; cambia = true; }
       if (cambia) { p._u = t; ac++; }
     } else {
-      p = {id: uid(), nombre: r.nombre || `Pol. ${r.pol} Par. ${r.par}${r.rec != null ? ` Rec. ${r.rec}` : ""}`, municipio: r.mun != null ? String(r.mun) : "", provincia: r.prov != null ? String(r.prov) : "",
+      p = {id: uid(), nombre: r.nombre || `Pol. ${r.pol} Par. ${r.par}${r.rec != null ? ` Rec. ${r.rec}` : ""}`, municipio: r.munNom || (r.mun != null ? String(r.mun) : ""), provincia: pacProvNom(r.prov),
         poligono: r.pol, parcela: r.par, recinto: r.rec ?? "", superficie: r.sup ? Math.round(r.sup * 10000) / 10000 : "", uso: usoOpc, riego,
         notas: `Importada de la PAC ${camp}. Referencia SIGPAC ${pacRefTxt(r)}${usoOpc === "Otro" ? ` · uso ${r.uso}` : ""}`, _u: t};
       if (r.geo) p.geo = r.geo;
       DB.parcelas.push(p); np++;
     }
     if (cult) for (const l of r.lineas) {
-      const nombre = l.prod || (l.prodc ? `Producto PAC ${l.prodc}` : ""); if (!nombre) continue;
-      if (DB.cultivos.some(c => c.parcela === p.id && String(c.campana) === String(camp) && pacNorm(c.cultivo) === pacNorm(nombre))) continue;
-      DB.cultivos.push({id: uid(), campana: camp, parcela: p.id, cultivo: nombre, variedad: l.var || "", superficie: l.supd ? Math.round(l.supd * 10000) / 10000 : (r.lineas.length === 1 && r.sup ? Math.round(r.sup * 10000) / 10000 : ""), estado: "En curso", notas: `Declarado en la PAC ${camp}`, _u: t});
+      const nombre = pacCap(l.prod) || (l.prodc ? `Producto PAC ${l.prodc}` : ""); if (!nombre) continue;
+      if (DB.cultivos.some(c => c.parcela === p.id && String(c.campana) === String(camp) && pacNorm(c.cultivo) === pacNorm(nombre) && pacNorm(c.variedad) === pacNorm(pacCap(l.var)))) continue;
+      DB.cultivos.push({id: uid(), campana: camp, parcela: p.id, cultivo: nombre, variedad: pacCap(l.var), superficie: l.supd ? Math.round(l.supd * 10000) / 10000 : (r.lineas.length === 1 && r.sup ? Math.round(r.sup * 10000) / 10000 : ""), estado: "En curso", notas: `Declarado en la PAC ${camp}`, _u: t});
       nc++;
     }
   }
