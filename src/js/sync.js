@@ -6,16 +6,23 @@ try { Object.assign(SY, JSON.parse(localStorage.getItem(SYNC_KEY)||"{}")); } cat
 const SY_DEFAULT = {url:"https://jytxhoceopxfewsmkisx.supabase.co", key:"sb_publishable_gdettVGSu-gCPGL1EHcOSA_Btn5hVrx"};
 if (!SY.url && SY_DEFAULT.url) { SY.url = SY_DEFAULT.url; SY.key = SY_DEFAULT.key; }
 const sySave = () => { try { localStorage.setItem(SYNC_KEY, JSON.stringify(SY)); } catch(e) {} };
-let syBusy = false, syTimer = null, syMsg = "";
+let syBusy = false, syTimer = null, syMsg = "", syOtra = false;
 
+/* fetch que explica el fallo cuando el servidor no contesta (sin red o proyecto de Supabase en pausa) */
+async function sbRed(url, opt){
+  try { return await fetch(url, opt); }
+  catch(e) { throw new Error(navigator.onLine ? "el servidor de Supabase no responde. Si lleva más de una semana sin usarse, Supabase pone en pausa los proyectos gratuitos: entra en supabase.com, abre el proyecto «mi-explotacion» y pulsa «Restore project»." : "sin conexión"); }
+}
 async function sbFetch(path, opt={}, auth=true){
   const h = {apikey: SY.key, "Content-Type":"application/json", ...(opt.headers||{})};
   if (auth && SY.session) h.Authorization = `Bearer ${SY.session.access_token}`;
-  let r = await fetch(SY.url.replace(/\/$/,"") + path, {...opt, headers:h});
+  let r = await sbRed(SY.url.replace(/\/$/,"") + path, {...opt, headers:h});
   if (r.status === 401 && auth && SY.session?.refresh_token) {
-    await sbAuth("refresh_token", {refresh_token: SY.session.refresh_token});
+    /* Si la sesión ya no se puede renovar, se cierra y se pide entrar otra vez (antes se quedaba fallando siempre) */
+    try { await sbAuth("refresh_token", {refresh_token: SY.session.refresh_token}); }
+    catch(e) { if (!/no responde|sin conexión/.test(e.message)) { SY.session = null; sySave(); throw new Error("la sesión ha caducado. Vuelve a entrar con tu correo y contraseña en Ajustes."); } throw e; }
     h.Authorization = `Bearer ${SY.session.access_token}`;
-    r = await fetch(SY.url.replace(/\/$/,"") + path, {...opt, headers:h});
+    r = await sbRed(SY.url.replace(/\/$/,"") + path, {...opt, headers:h});
   }
   if (!r.ok) { let m = ""; try { const j = await r.json(); m = j.msg || j.message || j.error_description || j.error || ""; } catch(e) {} throw new Error(m || `Error ${r.status}`); }
   return r.status === 204 ? null : r.json().catch(()=>null);
@@ -44,7 +51,7 @@ function mezclar(local, remoto){
 }
 async function sincronizar(manual){
   if (!SY.url || !SY.key || !SY.session) { if (manual) toast("Configura la sincronización en Ajustes"); return; }
-  if (syBusy) return; if (!navigator.onLine) { syMsg = "Sin conexión. Se sincronizará al volver la cobertura."; return; }
+  if (syBusy) { syOtra = true; return; } if (!navigator.onLine) { syMsg = "Sin conexión. Se sincronizará al volver la cobertura."; return; }
   syBusy = true;
   try {
     const rows = await sbFetch(`/rest/v1/explotacion?select=data,updated_at&user_id=eq.${SY.session.user}`);
@@ -53,12 +60,15 @@ async function sincronizar(manual){
     if (remoto && hasDemoIn(local) && !hasDemoIn(remoto) && Object.keys(S).some(t=>remoto[t].length)) { for (const t in S) local[t] = local[t].filter(r=>!r._demo); }
     const m = remoto ? mezclar(local, remoto) : local;
     await sbFetch(`/rest/v1/explotacion`, {method:"POST", headers:{Prefer:"resolution=merge-duplicates,return=minimal"}, body:JSON.stringify({user_id:SY.session.user, data:m, updated_at:new Date().toISOString()})});
-    const cambio = JSON.stringify(m) !== JSON.stringify(DB);
-    DB = normalize(m); SY.last = now(); sySave(); syMsg = "";
+    /* Lo que se haya apuntado mientras se subía no se pierde: se mezcla otra vez y se sube en la siguiente vuelta */
+    const ahora = JSON.parse(JSON.stringify(DB)), tocado = JSON.stringify(ahora) !== JSON.stringify(local);
+    const fin = tocado ? mezclar(ahora, m) : m; if (tocado) syOtra = true;
+    const cambio = JSON.stringify(fin) !== JSON.stringify(DB);
+    DB = normalize(fin); SY.last = now(); sySave(); syMsg = "";
     if (cambio) { await idbPut("kv", STORE_KEY, JSON.parse(JSON.stringify(DB))).catch(()=>{}); if (!$("#dlg").open) render(); }
     if (manual) { toast("Sincronizado"); render(); }
   } catch(e) { syMsg = `No se pudo sincronizar: ${e.message}`; if (manual) { toast(syMsg); render(); } }
-  finally { syBusy = false; }
+  finally { syBusy = false; if (syOtra) { syOtra = false; clearTimeout(syTimer); syTimer = setTimeout(() => sincronizar(false), 1500); } }
 }
 const hasDemoIn = d => Object.keys(S).some(t => (d[t]||[]).some(r=>r._demo));
 AFTER_SAVE.push(() => { if (SY.auto && SY.session) { clearTimeout(syTimer); syTimer = setTimeout(() => sincronizar(false), 4000); } });
