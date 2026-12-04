@@ -2739,6 +2739,8 @@ function pacDialogo(){
       <div class="fld full"><label for="pacFile">Fichero de la PAC</label><input type="file" id="pacFile" accept=".xlsx,.csv,.txt,.pdf,.gml,.xml,.kml,.json,.geojson,.zip"></div>
       <div class="fld full"><label for="pacTxt">O pega aquí el texto copiado del PDF</label><textarea id="pacTxt" rows="4" placeholder="Abre el PDF, selecciona la tabla de recintos, cópiala y pégala aquí"></textarea>
         <div class="toolbar" style="margin-top:6px"><button type="button" class="btn" data-act="pac-pegar">Leer el texto pegado</button></div></div>
+      ${pacImportadas().length ? `<div class="fld full" id="pacDes" style="border:1px solid var(--line,#ddd);border-radius:8px;padding:8px 10px"><p class="muted" style="margin:0 0 6px">Tienes ${pacImportadas().length} parcela${pacImportadas().length === 1 ? "" : "s"} de una importación anterior. Si salieron mal, quítalas antes de volver a importar (no se tocan las que has creado a mano ni las que ya tienen labores, tratamientos o cosechas).</p>
+        <div class="toolbar"><button type="button" class="btn" data-act="pac-deshacer-ask">Quitar la importación anterior</button><span id="pacDesConf" hidden>¿Seguro? <button type="button" class="btn danger" data-act="pac-deshacer">Sí, quitarlas</button></span></div></div>` : ""}
       <div class="fld full" id="pacRes"></div>
     </div>
     <footer><div class="left"><label class="muted" for="pacCamp">Campaña</label><select id="pacCamp" style="width:auto">${[y + 1, y, y - 1, y - 2].map(v => `<option ${v === y ? "selected" : ""}>${v}</option>`).join("")}</select>
@@ -2782,6 +2784,19 @@ async function pacSigpac(r){
   try { const res = await fetch(url, {signal: ctl.signal}); if (!res.ok) return null; const j = await res.json(); const f = (j.features || [j])[0]; if (!f) return null;
     const d = sigDatos(f.properties || {}); d.geo = sigAnillo(f.geometry); return d; }
   catch(e) { return null; } finally { clearTimeout(to); }
+}
+/* Parcelas que creó la importación y que se pueden quitar sin perder nada: sin más registros que los cultivos que puso la propia importación */
+const pacDeImport = c => /^Declarado en la PAC/.test(c.notas || "");
+function pacImportadas(){
+  const usadas = new Set(); for (const t in S) if (t !== "parcelas") for (const r of DB[t] || []) if (r.parcela && !(t === "cultivos" && pacDeImport(r))) usadas.add(r.parcela);
+  return DB.parcelas.filter(p => /^Importada de la PAC/.test(p.notas || "") && !usadas.has(p.id));
+}
+async function pacDeshacer(){
+  const ps = pacImportadas(), ids = new Set(ps.map(p => p.id)); if (!ps.length) return;
+  const cs = DB.cultivos.filter(c => ids.has(c.parcela) && pacDeImport(c));
+  for (const r of [...ps, ...cs]) tomb(r.id);
+  DB.parcelas = DB.parcelas.filter(p => !ids.has(p.id)); DB.cultivos = DB.cultivos.filter(c => !cs.includes(c));
+  await save(); pacDialogo(); render(); toast(`Quitadas ${ps.length} parcela${ps.length === 1 ? "" : "s"} importada${ps.length === 1 ? "" : "s"}${cs.length ? ` y ${cs.length} cultivo${cs.length === 1 ? "" : "s"}` : ""}. Ya puedes volver a importar.`);
 }
 async function pacImportar(){
   const camp = Number($("#pacCamp").value), cult = $("#pacCult").checked, sig = $("#pacSig")?.checked && navigator.onLine;
@@ -2829,6 +2844,8 @@ document.addEventListener("change", e => {
 document.addEventListener("click", e => {
   const el = e.target.closest("[data-act]"); if (!el) return;
   if (el.dataset.act === "pac-abrir") pacDialogo();
+  else if (el.dataset.act === "pac-deshacer-ask") { el.hidden = true; $("#pacDesConf").hidden = false; }
+  else if (el.dataset.act === "pac-deshacer") pacDeshacer();
   else if (el.dataset.act === "pac-pegar") { const t = $("#pacTxt").value; if (!t.trim()) return toast("Pega primero el texto del PDF"); pacCargar(async () => { const tb = pacTabla(pacCsv(t)); return tb?.length ? tb : pacLineas(t); }, "el texto pegado"); }
 });
 document.addEventListener("submit", e => { if (e.target.id === "pacFrm") { e.preventDefault(); pacImportar(); } });
