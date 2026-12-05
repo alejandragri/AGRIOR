@@ -153,7 +153,7 @@ function pdfParte(p){
     fila("Máquina", m ? `${m.nombre}${m.matricula?" · "+m.matricula:""}${m.roma?" · ROMA "+m.roma:""}` : ""), fila("Horas de máquina", m ? fnum(horasMaq(p)) : ""),
     fila("Superficie trabajada", p.superficie ? `${fnum(p.superficie)} ha` : ""),
     fila("Producto usado", pr ? `${pr.nombre}${pr.registro?" (Nº "+pr.registro+")":""} · ${fnum(p.consumo)} ${pr.unidad||""}` : ""),
-    fila("Trabajo realizado", typeof laboresDe === "function" && laboresDe(p).length ? `${laboresDe(p).length} labores (detalle abajo)` : p.trabajo), fila("Observaciones", p.notas), fila("Coste estimado", costeParte(p) ? eur.format(costeParte(p)) : "")];
+    fila("Trabajo realizado", typeof laboresDe === "function" && laboresDe(p).length && (!p.trabajo || p.trabajo === p._auto?.trabajo) ? `${laboresDe(p).length} labores (detalle abajo)` : p.trabajo), fila("Observaciones", p.notas), fila("Coste estimado", costeParte(p) ? eur.format(costeParte(p)) : "")];
   doc.autoTable({startY:33, body, theme:"grid", styles:{fontSize:10, cellPadding:2.2}, columnStyles:{0:{fontStyle:"bold", cellWidth:48, fillColor:[243,245,239]}}, margin:{left:14, right:14}});
   let y = doc.lastAutoTable.finalY + 12;
   const L = typeof laboresDe === "function" ? laboresDe(p) : [];

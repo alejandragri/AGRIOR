@@ -50,17 +50,56 @@ function cerrarParte(p){
   if (!p) return;
   if (typeof laborAMedias === "function" && laborAMedias()) { toast("Antes termina la labor del GPS que tienes a medias"); return dialogoLabor(); }
   if (p.pausa_desde) { p.descanso = Number(p.descanso || 0) + Math.round((Date.now() - p.pausa_desde) / 60000); p.pausa_desde = ""; }
-  const L = laboresDe(p), uniq = a => [...new Set(a.filter(Boolean))];
-  p.fin = p.fecha === today() ? hhmm() : (uniq(L.map(l => l.fin)).sort().pop() || p.fin || "");
-  const tipos = uniq(L.map(l => l.tipo)); if (tipos.length === 1 && TAREAS.includes(tipos[0])) p.tarea = tipos[0];
-  const ps = uniq(L.map(l => l.parcela)); if (ps.length === 1) p.parcela = ps[0];
-  const ha = L.reduce((s, l) => s + Number(l.superficie || 0), 0); if (ha) p.superficie = Math.round(ha*100)/100;
-  const hm = L.reduce((s, l) => s + Number(l.horas || 0), 0); if (p.maquina && hm) p.horas_maq = Math.round(hm*100)/100;
-  if (L.length) p.trabajo = L.map(l => `${l.inicio && l.fin ? `${l.inicio}-${l.fin} ` : ""}${l.tipo} en ${refName("parcelas", l.parcela)}${l.superficie ? ` (${fnum(l.superficie)} ha)` : ""}${l.descripcion ? `: ${l.descripcion}` : ""}`).join("\n");
+  const L = laboresDe(p);
+  p.fin = p.fecha === today() ? hhmm() : ([...new Set(L.map(l => l.fin).filter(Boolean))].sort().pop() || p.fin || "");
+  rellenarParte(p);
   p.horas = ""; p.estado = "Hecho"; p._u = now(); save(); render();
   if (!p.fin) { openForm("partes", p.id); return toast("Pon la hora a la que acabaste y guarda"); }
   resumenCierre(p);
 }
+/* Rellena tarea, parcela, superficie, horas de máquina y trabajo realizado con las labores del parte */
+function rellenarParte(p){
+  const L = laboresDe(p), uniq = a => [...new Set(a.filter(Boolean))]; if (!L.length) return;
+  // Solo se pisa lo que está vacío o lo que rellenó la propia app; lo escrito a mano se respeta
+  const A = p._auto || {}, libre = k => p[k] === "" || p[k] == null || String(p[k]) === String(A[k] ?? "\u0000"), poner = (k, v) => { if (libre(k)) { p[k] = v; A[k] = v; } };
+  const tipos = uniq(L.map(l => l.tipo)); if ((p.tarea === "Varias labores" || !p.tarea) && tipos.length === 1 && TAREAS.includes(tipos[0])) p.tarea = tipos[0];
+  const ps = uniq(L.map(l => l.parcela)); poner("parcela", ps.length === 1 ? ps[0] : "");
+  const ha = L.reduce((s, l) => s + Number(l.superficie || 0), 0); poner("superficie", ha ? Math.round(ha*100)/100 : "");
+  const hm = L.reduce((s, l) => s + Number(l.horas || 0), 0); if (p.maquina) poner("horas_maq", hm ? Math.round(hm*100)/100 : "");
+  poner("trabajo", L.map(l => `${p.fecha !== l.fecha ? `${fdate(l.fecha)} ` : ""}${l.inicio && l.fin ? `${l.inicio}-${l.fin} ` : ""}${l.tipo} en ${refName("parcelas", l.parcela)}${l.superficie ? ` (${fnum(l.superficie)} ha)` : ""}${l.descripcion ? `: ${l.descripcion}` : ""}`).join("\n"));
+  p._auto = A;
+}
+/* ---- Añadir a un parte labores que ya estaban registradas (o quitarlas) ---- */
+const sueltas = () => DB.labores.filter(l => !l.parte || !DB.partes.some(x => x.id === l.parte));
+function dialogoVincular(p, todas, desde){
+  const S0 = sueltas(), mismas = S0.filter(l => l.fecha === p.fecha), otras = S0.length - mismas.length;
+  const L = (todas ? S0 : mismas).sort((a, b) => (b.fecha + (b.inicio||"")).localeCompare(a.fecha + (a.inicio||""))).slice(0, 200), dlg = $("#dlg");
+  dlg.innerHTML = `<form class="dlg" id="pvFrm" novalidate data-p="${p.id}" data-desde="${desde || ""}">
+    <header><h2>Añadir labores al parte ${esc(p.numero || "")}</h2><button type="button" class="x" data-act="close" aria-label="Cerrar">×</button></header>
+    <div class="body" style="grid-template-columns:1fr">
+      <p class="muted" style="margin:0">${esc(refName("trabajadores", p.trabajador))} · ${fdate(p.fecha)}. Marca las labores ya registradas que quieres meter en este parte.</p>
+      ${L.length ? `<ul class="pv-list">${L.map(l => `<li><label><input type="checkbox" value="${l.id}" ${l.fecha === p.fecha ? "checked" : ""}>
+        <span class="pv-t"><span><b>${esc(l.tipo || "Labor")}</b> · ${esc(refName("parcelas", l.parcela))}</span><small>${todas || l.fecha !== p.fecha ? `${fdate(l.fecha)} · ` : ""}${l.inicio ? `${esc(l.inicio)}${l.fin ? `–${esc(l.fin)}` : ""} · ` : ""}${l.superficie ? `${fnum(l.superficie)} ha · ` : ""}${l.horas !== "" && l.horas != null ? `${fnum(l.horas)} h` : ""}${l.maquinaria ? ` · ${esc(l.maquinaria)}` : ""}</small></span></label></li>`).join("")}</ul>`
+        : `<p class="pv-vacio">${todas ? "No hay labores sin parte." : `No hay labores del ${fdate(p.fecha)} sin parte.`}</p>`}
+      ${!todas && otras ? `<button type="button" class="btn" data-act="pv-todas" data-id="${p.id}">Ver labores de otros días (${otras})</button>` : ""}
+    </div>
+    <footer><button type="button" class="btn" data-act="pv-volver">Cancelar</button><button type="submit" class="btn primary" ${L.length ? "" : "disabled"}>Añadir al parte</button></footer></form>`;
+  if (!dlg.open) dlg.showModal();
+}
+function trasVincular(p, desde){
+  if (p.estado !== "Abierto") rellenarParte(p);
+  p._u = now(); save(); render();
+  if (desde === "form") openForm("partes", p.id); else if ($("#dlg").open) $("#dlg").close();
+}
+document.addEventListener("submit", e => {
+  if (e.target.id !== "pvFrm") return; e.preventDefault();
+  const f = e.target, p = DB.partes.find(x => x.id === f.dataset.p); if (!p) return;
+  const ids = [...f.querySelectorAll("input[type=checkbox]:checked")].map(i => i.value);
+  if (!ids.length) return toast("Marca al menos una labor");
+  for (const l of DB.labores) if (ids.includes(l.id)) { l.parte = p.id; l._u = now(); }
+  $("#dlg").close(); trasVincular(p, f.dataset.desde);
+  toast(`${ids.length} labor${ids.length === 1 ? "" : "es"} añadida${ids.length === 1 ? "" : "s"} al parte ${p.numero || ""}`);
+});
 /* Resumen al cerrar: el parte ya está hecho; desde aquí se descarga el PDF o se firma */
 function resumenCierre(p){
   const L = laboresDe(p), ha = L.reduce((s, l) => s + Number(l.superficie || 0), 0), dlg = $("#dlg");
@@ -122,6 +161,7 @@ function tarjetaParte(p){
     ${gps ? `<p class="pa-gps">🛰 Labor con GPS ${G.run ? "en marcha" : "a medias"}: ${fmtCrono(cronoMs())} h · ${fnum(Math.round(haCubiertas()*100)/100)} ha <button class="btn" data-go="guiado">Ver</button> <button class="btn" data-act="g-save">Terminar labor</button></p>` : ""}
     <div class="toolbar pa-btns">
       <button class="btn" data-act="pa-labor" data-id="${p.id}">+ Añadir labor</button>
+      ${sueltas().length ? `<button class="btn" data-act="pa-vincular" data-id="${p.id}">📋 Añadir ya registradas</button>` : ""}
       <button class="btn" data-go="guiado">🛰 Guiado GPS</button>
       ${viejo ? "" : `<button class="btn" data-act="pa-pausa" data-id="${p.id}">${p.pausa_desde ? "▶ Volver del descanso" : "⏸ Descanso"}</button>`}
       <span class="grow"></span>
@@ -133,7 +173,7 @@ function bloqueParte(){
   if (A.length) return A.map(tarjetaParte).join("");
   const hecho = DB.partes.filter(p => p.fecha === today() && p.fin && laboresDe(p).length).sort((a, b) => (b.fin||"").localeCompare(a.fin||""))[0];
   if (hecho) return `<div class="pa-card pa-vacio"><div><strong>✓ Parte ${esc(hecho.numero || "")} cerrado</strong><small>${esc(refName("trabajadores", hecho.trabajador))} · ${esc(hecho.inicio)}–${esc(hecho.fin)} · ${laboresDe(hecho).length} labores · ${fnum(Math.round(horasParte(hecho)*100)/100)} h</small></div>
-    <div class="toolbar"><button class="btn" data-act="parte-pdf" data-id="${hecho.id}">📄 PDF</button><button class="btn" data-act="pa-abrir">▶ Abrir otro parte</button></div></div>`;
+    <div class="toolbar"><button class="btn" data-act="parte-pdf" data-id="${hecho.id}">📄 PDF</button>${sueltas().some(l => l.fecha === hecho.fecha) ? `<button class="btn" data-act="pa-vincular" data-id="${hecho.id}">📋 Añadir labores</button>` : ""}<button class="btn" data-act="pa-abrir">▶ Abrir otro parte</button></div></div>`;
   return `<div class="pa-card pa-vacio"><div><strong>Parte de hoy sin abrir</strong><small>Ábrelo al empezar el día. Las labores que hagas, también con el GPS, se irán apuntando en él y al final se genera el parte.</small></div><button class="btn primary" data-act="pa-abrir">▶ Abrir parte de hoy</button></div>`;
 }
 /* En el Guiado, paso 4 */
@@ -151,11 +191,16 @@ document.addEventListener("change", e => { if (e.target.id === "paAutoG") { pref
 setInterval(() => { for (const el of document.querySelectorAll("[data-pa-t]")) { const p = DB.partes.find(x => x.id === el.dataset.paT); if (p) el.innerHTML = `${p.pausa_desde ? "⏸ " : ""}${fmtMin(minutosParte(p))}<small> h</small>`; } }, 30000);
 
 document.addEventListener("click", e => {
-  const el = e.target.closest("[data-act]"); if (!el || !el.dataset.act.startsWith("pa-")) return;
+  const el = e.target.closest("[data-act]"); if (!el) return;
+  if (el.dataset.act === "pv-todas") { const p = DB.partes.find(x => x.id === el.dataset.id), f = $("#pvFrm"); if (p) dialogoVincular(p, true, f?.dataset.desde); return; }
+  if (el.dataset.act === "pv-volver") { const f = $("#pvFrm"); if (f?.dataset.desde === "form") openForm("partes", f.dataset.p); else $("#dlg").close(); return; }
+  if (!el.dataset.act.startsWith("pa-")) return;
   const a = el.dataset.act, p = DB.partes.find(x => x.id === el.dataset.id);
   if (a === "pa-abrir") dialogoAbrir();
   else if (a === "pa-labor" && p) nuevaLaborParte(p);
   else if (a === "pa-pausa" && p) pausaParte(p);
+  else if (a === "pa-vincular" && p) dialogoVincular(p, false, el.closest("#frm") ? "form" : "");
+  else if (a === "pa-quitar") { const l = DB.labores.find(x => x.id === el.dataset.l), q = DB.partes.find(x => x.id === l?.parte); if (!l || !q) return; l.parte = ""; l._u = now(); trasVincular(q, "form"); toast("Labor quitada del parte (sigue en el cuaderno)"); }
   else if (a === "pa-firmar" && p) { $("#dlg").close(); openForm("partes", p.id); }
   else if (a === "pa-cerrar" && p) { $("#dlg").open && $("#dlg").close(); cerrarParte(p); }
 });
@@ -168,9 +213,11 @@ FORM_EXTRA.push({
       return `<div class="fld chk full"><input type="checkbox" id="f_alParte" ${!r || r.parte ? "checked" : ""}><label for="f_alParte">${r?.parte ? "En el" : "Añadir al"} parte ${esc(p.numero || "")} · ${esc(refName("trabajadores", p.trabajador))} (${fdate(p.fecha)})</label></div>`;
     }
     if (t === "partes" && r) {
-      const L = laboresDe(r); if (!L.length && r.estado !== "Abierto") return "";
-      return `<div class="fld full"><label>Labores de este parte</label>${L.length ? `<ul class="pa-lab">${L.map(l => `<li><span class="pa-h">${esc(l.inicio || "")}${l.fin ? `–${esc(l.fin)}` : ""}</span><span><b>${esc(l.tipo)}</b> · ${esc(refName("parcelas", l.parcela))}</span><span class="pa-n">${l.superficie ? `${fnum(l.superficie)} ha · ` : ""}${fnum(l.horas)} h</span></li>`).join("")}</ul>` : `<p class="muted" style="margin:0">Sin labores todavía.</p>`}
-        ${r.estado === "Abierto" ? `<div class="toolbar"><button type="button" class="btn primary" data-act="pa-cerrar" data-id="${r.id}">■ Cerrar parte ahora</button></div>` : ""}</div>`;
+      const L = laboresDe(r), hay = sueltas().length;
+      if (!L.length && r.estado !== "Abierto" && !hay) return "";
+      return `<div class="fld full"><label>Labores de este parte</label>${L.length ? `<ul class="pa-lab pa-lab-x">${L.map(l => `<li><span class="pa-h">${l.fecha !== r.fecha ? `${fdate(l.fecha)} ` : ""}${esc(l.inicio || "")}${l.fin ? `–${esc(l.fin)}` : ""}</span><span><b>${esc(l.tipo)}</b> · ${esc(refName("parcelas", l.parcela))}</span><span class="pa-n">${l.superficie ? `${fnum(l.superficie)} ha · ` : ""}${fnum(l.horas)} h</span><button type="button" class="btn pa-x" data-act="pa-quitar" data-l="${l.id}" aria-label="Quitar del parte" title="Quitar del parte">×</button></li>`).join("")}</ul>` : `<p class="muted" style="margin:0">Sin labores todavía.</p>`}
+        <div class="toolbar">${hay ? `<button type="button" class="btn" data-act="pa-vincular" data-id="${r.id}">📋 Añadir labores ya registradas</button>` : ""}${r.estado === "Abierto" ? `<button type="button" class="btn primary" data-act="pa-cerrar" data-id="${r.id}">■ Cerrar parte ahora</button>` : ""}</div>
+        ${L.length && r.estado !== "Abierto" ? `<span class="help">Al añadir o quitar labores se actualizan solos la superficie, las horas de máquina y el trabajo realizado.</span>` : ""}</div>`;
     }
     return "";
   },
