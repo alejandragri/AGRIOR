@@ -198,3 +198,32 @@ ol.traz-line li span{display:block;color:var(--muted, inherit)}
 .fac-r3{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px}
 .fac-r3 label{display:flex;flex-direction:column;gap:3px;font-size:.78rem;color:var(--muted);font-weight:600}
 @media (max-width:640px){.fac-r2{grid-template-columns:1fr}}
+/* Contador de horas en el guiado */
+.gx-stats div.gx-pause{background:#3a2c12}.gx-stats div.gx-pause b{color:#ffc04d}
+.gx-stats b small.gx-seg{font-size:.8rem;color:#9daa97}
+.gx .btn.gx-pau{background:#3a3f3a;color:#ffd23f;border-color:#ffd23f;flex:0 1 150px}
+.gx-ctl .gx-b.primary{flex:1 1 0}
+/* Terminar labor */
+.gl-res{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.gl-res div{background:var(--surface-2);border-radius:8px;padding:8px;display:flex;flex-direction:column;align-items:center}
+.gl-res b{font:700 1.35rem var(--f-display);font-variant-numeric:tabular-nums}.gl-res span{font-size:.75rem;color:var(--muted)}
+.gl-tab{width:100%;border-collapse:collapse}.gl-tab th{text-align:left;font-size:.8rem;color:var(--muted);font-weight:600;padding:2px 4px}
+.gl-tab td{padding:3px 4px}.gl-tab td:first-child{width:46%}.gl-tab td{min-width:70px}.gl-tab input,.gl-tab select{width:100%}
+/* Parte del día abierto */
+.pa-wrap{display:flex;flex-direction:column;gap:10px;margin:0 0 12px}
+.pa-card{border:2px solid var(--partes);border-radius:12px;padding:12px 14px;background:var(--surface);display:flex;flex-direction:column;gap:8px}
+.pa-card.pa-vacio{flex-direction:row;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-style:dashed;border-width:1.5px}
+.pa-card strong{display:block;font:700 1.1rem var(--f-display)}.pa-card small{color:var(--muted)}
+.pa-card.pa-pausa{border-color:var(--warn);background:var(--warn-bg)}
+.pa-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.pa-reloj{font:700 2rem var(--f-display);font-variant-numeric:tabular-nums;color:var(--partes);white-space:nowrap;line-height:1}
+.pa-reloj small{font-size:.9rem;color:var(--muted)}
+.pa-aviso{margin:0;padding:6px 10px;border-radius:8px;background:var(--warn-bg);color:var(--fg);font-size:.9rem}
+.pa-lab{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.pa-lab li{display:grid;grid-template-columns:96px 1fr auto;gap:8px;align-items:center;padding:6px 8px;border-radius:8px;background:var(--surface-2);font-size:.92rem}
+.pa-lab li[data-edit]{cursor:pointer}
+.pa-h{font-variant-numeric:tabular-nums;color:var(--muted)}.pa-n{font-variant-numeric:tabular-nums;white-space:nowrap}
+.pa-tot{margin:0;font-size:.88rem}
+.pa-gps{margin:0;padding:6px 10px;border-radius:8px;background:var(--surface-2);display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600}
+.pa-btns{margin:0}
+@media (max-width:560px){.pa-lab li{grid-template-columns:1fr auto}.pa-lab .pa-h{grid-column:1/-1;font-size:.8rem}.pa-btns .btn{flex:1 1 45%;justify-content:center}.pa-btns .grow{display:none}.pa-btns .btn.primary{flex-basis:100%}}

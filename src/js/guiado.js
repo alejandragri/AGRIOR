@@ -5,9 +5,40 @@ S.lineas = {title: "Líneas AB", one: "línea AB", label: r => r.nombre, fields:
 
 const G = {A:null, B:null, O:null, ancho:12, parcela:"", gps:null, sim:false, simT:null, run:false, aplicando:false,
   pos:null, hdg:0, vrot:0, vel:0, acc:null, t0:null, track:[], cells:new Set(), bruto:0, zoom:3, pan:[0,0], pasadas:new Set(), wake:null, lineaId:"",
-  arriba:true, capa:"foto+sig", full:false, lado:-1, aqui:null, _raf:0};
-try { const s = JSON.parse(localStorage.getItem("mi-explotacion-guiado")||"null"); if (s) Object.assign(G, {ancho:s.ancho||12, parcela:s.parcela||"", A:s.A||null, B:s.B||null, lineaId:s.lineaId||"", arriba:s.arriba ?? true, capa:s.capa||"foto+sig", zoom:s.zoom||3}); } catch(e) {}
-const gSave = () => { try { localStorage.setItem("mi-explotacion-guiado", JSON.stringify({ancho:G.ancho, parcela:G.parcela, A:G.A, B:G.B, lineaId:G.lineaId, arriba:G.arriba, capa:G.capa, zoom:G.zoom})); } catch(e) {} };
+  arriba:true, capa:"foto+sig", full:false, lado:-1, aqui:null, _raf:0,
+  /* Contador de horas: tiempo acumulado + tramo en marcha; se para con «Pausar», con «Parar» o solo si el tractor está quieto */
+  crono:{acum:0, desde:null, ini:null, fin:null}, pausa:null, autoPausa:true, autoMin:2, ultMov:0, anc:null, tParc:{}, aParc:{}, tick:null, lastTick:0, fueSim:false, tipo:""};
+try { const s = JSON.parse(localStorage.getItem("mi-explotacion-guiado")||"null"); if (s) Object.assign(G, {ancho:s.ancho||12, parcela:s.parcela||"", A:s.A||null, B:s.B||null, lineaId:s.lineaId||"", arriba:s.arriba ?? true, capa:s.capa||"foto+sig", zoom:s.zoom||3, autoPausa:s.autoPausa ?? true, autoMin:s.autoMin||2, tipo:s.tipo||""}); } catch(e) {}
+const gSave = () => { try { localStorage.setItem("mi-explotacion-guiado", JSON.stringify({ancho:G.ancho, parcela:G.parcela, A:G.A, B:G.B, lineaId:G.lineaId, arriba:G.arriba, capa:G.capa, zoom:G.zoom, autoPausa:G.autoPausa, autoMin:G.autoMin, tipo:G.tipo})); } catch(e) {} };
+
+/* ---- Contador de horas de la labor ---- */
+const cronoMs = () => G.crono.acum + (G.crono.desde ? Date.now() - G.crono.desde : 0);
+const fmtCrono = ms => { const m = Math.floor(ms/60000); return `${Math.floor(m/60)}:${String(m%60).padStart(2,"0")}`; };
+/* Reparte el tiempo en marcha entre la parcela que se pisa (o la elegida) */
+function tickParc(){ const t = Date.now(); if (G.crono.desde && G.lastTick) { const k = G.aqui || G.parcela || ""; G.tParc[k] = (G.tParc[k]||0) + (t - G.lastTick); } G.lastTick = t; }
+function cronoSeguir(){ const t = Date.now(); if (!G.crono.desde) G.crono.desde = t; if (!G.crono.ini) G.crono.ini = t; G.pausa = null; G.ultMov = t; G.anc = null; G.lastTick = t; }
+function cronoPausar(motivo){ tickParc(); if (G.crono.desde) { G.crono.acum += Date.now() - G.crono.desde; G.crono.desde = null; G.crono.fin = Date.now(); } G.pausa = motivo; sesSave(); }
+/* La labor a medias se guarda en el dispositivo: si se cierra la app o se sale del guiado no se pierde */
+const SES_K = "mi-explotacion-guiado-sesion";
+function sesSave(){
+  try {
+    if (!G.cells.size && cronoMs() < 30000) return localStorage.removeItem(SES_K);
+    localStorage.setItem(SES_K, JSON.stringify({O:G.O, crono:{acum:cronoMs(), ini:G.crono.ini, fin:G.crono.desde ? Date.now() : G.crono.fin}, tParc:G.tParc, aParc:G.aParc, cells:[...G.cells], bruto:G.bruto, pas:[...G.pasadas], sim:G.fueSim, celda:celda(), parcela:G.parcela}));
+  } catch(e) {}
+}
+function sesLeer(){
+  try { const s = JSON.parse(localStorage.getItem(SES_K)||"null"); if (!s || s.celda !== celda()) return;
+    Object.assign(G, {O:s.O, crono:{acum:s.crono.acum||0, desde:null, ini:s.crono.ini, fin:s.crono.fin}, pausa:"parado", tParc:s.tParc||{}, aParc:s.aParc||{}, cells:new Set(s.cells||[]), bruto:s.bruto||0, pasadas:new Set(s.pas||[]), fueSim:!!s.sim});
+  } catch(e) {}
+}
+const laborAMedias = () => G.cells.size > 0 || cronoMs() >= 60000;
+/* Cada segundo con el GPS en marcha: tiempo por parcela, pausa automática y marcador */
+function tic(){
+  tickParc();
+  if (G.autoPausa && G.crono.desde && !G.sim && Date.now() - G.ultMov > G.autoMin*60000) { cronoPausar("auto"); toast(`⏸ Tractor parado: contador en pausa`); render(); return; }
+  if (++G._n % 15 === 0) sesSave();
+  stats();
+}
 const ANCHOS = [3, 4.5, 6, 9, 12, 15, 18, 21, 24, 28, 36];
 const CAPAS = {"foto+sig":"Foto y recintos", "foto":"Solo foto", "no":"Sin foto"};
 
@@ -26,32 +57,36 @@ function desvio(p){ const E = ejes(); if (!E || !p) return null; const rx = p[0]
 const celda = () => Math.max(0.5, G.ancho/4);
 function cubrir(p, q){
   const dx = q[0]-p[0], dy = q[1]-p[1], L = Math.hypot(dx, dy); if (L < 0.05 || L > 60) return;
-  G.bruto += L * G.ancho;
+  G.bruto += L * G.ancho; const kp = G.aqui || G.parcela || ""; G.aParc[kp] = (G.aParc[kp]||0) + L * G.ancho;
   const c = celda(), ux = dx/L, uy = dy/L, nx = -uy, ny = ux;
   for (let s = 0; s <= L; s += c/2) for (let w = -G.ancho/2 + c/2; w <= G.ancho/2; w += c/2) {
     const x = p[0] + ux*s + nx*w, y = p[1] + uy*s + ny*w; G.cells.add(`${Math.floor(x/c)},${Math.floor(y/c)}`);
   }
 }
 const haCubiertas = () => G.cells.size * celda()**2 / 10000;
-const borrarCobertura = () => { G.cells = new Set(); G.bruto = 0; G.track = []; G.pasadas = new Set(); };
+const borrarCobertura = () => { G.cells = new Set(); G.bruto = 0; G.track = []; G.pasadas = new Set(); G.tParc = {}; G.aParc = {}; G.fueSim = false; G.pausa = null;
+  G.crono = {acum:0, desde:null, ini:null, fin:null}; if (G.run) cronoSeguir(); sesSave(); };
 
 function nuevaPos(lat, lng, acc, vel){
   let p = toXY(lat, lng);
-  if (Math.hypot(p[0], p[1]) > 30000) { G.O = [lat, lng]; borrarCobertura(); G.pos = null; p = [0, 0]; }
+  if (Math.hypot(p[0], p[1]) > 30000) { G.O = [lat, lng]; G.cells = new Set(); G.track = []; G.bruto = 0; G.anc = null; G.pos = null; p = [0, 0]; }
   G.acc = acc; if (vel != null && !isNaN(vel)) G.vel = vel;
+  // ¿Se mueve de verdad? El GPS del móvil «baila» unos metros aunque el tractor esté quieto
+  const anda = (vel != null && !isNaN(vel) && vel > 0.8) || !G.anc || Math.hypot(p[0]-G.anc[0], p[1]-G.anc[1]) > Math.max(6, (acc||5)*1.5);
+  if (anda) { G.anc = p; G.ultMov = Date.now(); if (G.pausa === "auto") { cronoSeguir(); toast("▶ En marcha: el contador sigue"); setTimeout(render); } }
   if (G.pos) {
     const d = Math.hypot(p[0]-G.pos.xy[0], p[1]-G.pos.xy[1]);
     if (d < 0.8) { pedirPintar(); return; }
     G.hdg = Math.atan2(p[0]-G.pos.xy[0], p[1]-G.pos.xy[1]);
-    if (G.aplicando) cubrir(G.pos.xy, p);
+    if (G.aplicando && G.crono.desde) cubrir(G.pos.xy, p);
     G.track.push(p); if (G.track.length > 20000) G.track.shift();
   }
   G.pos = {xy:p, ll:[lat, lng]};
   const dv = desvio(p); if (dv && G.aplicando) G.pasadas.add(dv.k);
   const q = typeof parcelaEn === "function" ? parcelaEn(lat, lng) : null;
-  const antes = G.aqui; G.aqui = q?.dentro ? q.p.id : null;
+  const antes = G.aqui; tickParc(); G.aqui = q?.dentro ? q.p.id : null;
   if (G.aqui && !G.parcela) { G.parcela = G.aqui; gSave(); }
-  if (antes !== G.aqui) chip();
+  if (antes !== G.aqui) { chip(); if (G.aqui && G.crono.desde && G.cells.size) toast(`📍 Entras en ${q.p.nombre}: lo de cada parcela se guarda aparte`); }
   pedirPintar();
 }
 
@@ -61,7 +96,7 @@ function simular(){
   const E = ejes(); if (!E) return toast("Elige primero la línea de guiado");
   let k = 0, dir = 1, s = -8, t = 0;
   pararGuiado(true);
-  G.sim = true; G.run = true; G.aplicando = true; G.t0 = Date.now(); G.pos = null; G.pan = [0, 0]; borrarCobertura();
+  G.sim = true; G.run = true; G.aplicando = true; G.pos = null; G.pan = [0, 0]; borrarCobertura(); G.fueSim = true; cronoSeguir(); arrancarTic();
   G.simT = setInterval(() => {
     const v = 2.4; t += 0.25; s += dir * v * 0.5; // 8,6 km/h, paso de 0,5 s
     if (s > E.L + 8 || s < -8) { k++; dir = -dir; s = dir > 0 ? -8 : E.L + 8; }
@@ -75,12 +110,15 @@ function simular(){
 function startGPS(){
   if (!navigator.geolocation) return toast("Este dispositivo no tiene GPS disponible");
   pararGuiado(true);
-  G.run = true; G.t0 = G.t0 || Date.now(); G.pan = [0, 0];
+  G.run = true; G.pan = [0, 0]; cronoSeguir(); arrancarTic();
+  if (typeof parteAuto === "function") parteAuto();
   G.gps = navigator.geolocation.watchPosition(p => nuevaPos(p.coords.latitude, p.coords.longitude, p.coords.accuracy, p.coords.speed), err => { toast(err.code === 1 ? "Permite el acceso a la ubicación para usar el guiado" : "Sin señal GPS"); }, {enableHighAccuracy:true, maximumAge:0, timeout:30000});
   try { navigator.wakeLock?.request("screen").then(w => G.wake = w).catch(()=>{}); } catch(e) {}
   render();
 }
+function arrancarTic(){ clearInterval(G.tick); G._n = 0; G.tick = setInterval(tic, 1000); }
 function pararGuiado(silencio){
+  if (G.run) cronoPausar("parado"); clearInterval(G.tick); G.tick = null;
   if (G.gps != null) navigator.geolocation.clearWatch(G.gps); G.gps = null;
   clearInterval(G.simT); G.simT = null; G.sim = false; G.run = false;
   try { G.wake?.release(); } catch(e) {} G.wake = null;
@@ -222,7 +260,8 @@ function pintar(){
 function barra(dv){
   const bar = $("#gBar"); if (!bar) return;
   let big = "", sub = "", cls = "", leds = Array(15).fill("");
-  if (!G.A || !G.B) { big = G.A ? "Marca el punto B" : "Elige la línea"; sub = G.A ? "Avanza recto y pulsa «B»" : "Paso 3, abajo: por el lado de la parcela o marcando A y B"; }
+  if (G.run && G.pausa) { big = "⏸ En pausa"; sub = G.pausa === "auto" ? `Tractor parado más de ${G.autoMin} min · sigue solo al moverte` : "El contador de horas está parado · pulsa «Seguir»"; cls = "warn"; }
+  else if (!G.A || !G.B) { big = G.A ? "Marca el punto B" : "Elige la línea"; sub = G.A ? "Avanza recto y pulsa «B»" : "Paso 3, abajo: por el lado de la parcela o marcando A y B"; }
   else if (!G.pos) { big = G.run ? "Buscando GPS…" : "Listo"; sub = G.run ? "Sal a cielo abierto si tarda" : `Ancho ${fnum(G.ancho)} m · pulsa «Empezar»`; }
   else if (dv) {
     const sentido = Math.sin(G.hdg)*dv.E.u[0] + Math.cos(G.hdg)*dv.E.u[1] >= 0 ? 1 : -1;
@@ -237,10 +276,13 @@ function barra(dv){
   }
   bar.className = `gx-bar ${cls}`;
   bar.innerHTML = `<div class="g-leds">${leds.map(v=>`<i class="${v}"></i>`).join("")}</div><div class="gx-big">${big}</div><div class="gx-sub">${sub}</div>`;
+  stats();
+}
+function stats(){
   const st = $("#gStats"); if (!st) return;
-  const min = G.t0 ? (Date.now()-G.t0)/60000 : 0, ha = haCubiertas(), solape = G.bruto ? Math.max(0, 1 - ha*10000/G.bruto) : 0;
-  st.innerHTML = [["Velocidad", `${fnum(Math.round((G.vel||0)*36)/10)}`, "km/h"], ["Trabajado", fnum(Math.round(ha*100)/100), "ha"], ["Solape", Math.round(solape*100), "%"], ["Tiempo", `${Math.floor(min/60)}:${String(Math.floor(min%60)).padStart(2,"0")}`, "h"], ["GPS", G.acc!=null?`±${fnum(Math.round(G.acc*10)/10)}`:"—", G.acc!=null?"m":""]]
-    .map(([k,v,u])=>`<div><span>${k}</span><b ${k==="GPS"&&G.acc>5?'class="g-bad"':""}>${v}<small> ${u}</small></b></div>`).join("");
+  const ha = haCubiertas(), solape = G.bruto ? Math.max(0, 1 - ha*10000/G.bruto) : 0, ms = cronoMs();
+  st.innerHTML = [[G.crono.desde || !ms ? "Tiempo" : "Tiempo ⏸", `${fmtCrono(ms)}<small class="gx-seg">:${String(Math.floor(ms/1000)%60).padStart(2,"0")}</small>`, "h"], ["Trabajado", fnum(Math.round(ha*100)/100), "ha"], ["Velocidad", `${fnum(Math.round((G.vel||0)*36)/10)}`, "km/h"], ["Solape", Math.round(solape*100), "%"], ["GPS", G.acc!=null?`±${fnum(Math.round(G.acc*10)/10)}`:"—", G.acc!=null?"m":""]]
+    .map(([k,v,u])=>`<div class="${k.startsWith("Tiempo") && !G.crono.desde && ms ? "gx-pause" : ""}"><span>${k}</span><b ${k==="GPS"&&G.acc>5?'class="g-bad"':""}>${v}<small> ${u}</small></b></div>`).join("");
 }
 function chip(){
   const el = $("#gChip"); if (!el) return;
@@ -272,10 +314,11 @@ TABS.guia = {title: "Guiado", render(){
     <div class="gx-ctl">
       ${G.run ? `${bigBtn("g-apl", G.aplicando ? "● Apero trabajando" : "○ Apero levantado", G.aplicando ? "gx-on" : "gx-off")}
         ${!G.B ? bigBtn(G.A ? "g-B" : "g-A", G.A ? "Marcar B" : "Marcar A", "gx-ab") : ""}
+        ${G.pausa ? bigBtn("g-seguir", "▶ Seguir", "primary") : bigBtn("g-pausa", "⏸ Pausar", "gx-pau")}
         ${bigBtn("g-stop", "■ Parar", "danger")}`
-      : `${bigBtn("g-start", "▶ Empezar", "primary")}${bigBtn("g-sim", "Probar sin moverme")}`}
+      : `${bigBtn("g-start", laborAMedias() ? `▶ Seguir con la labor (${fmtCrono(cronoMs())} h)` : "▶ Empezar", "primary")}${laborAMedias() ? "" : bigBtn("g-sim", "Probar sin moverme")}`}
     </div>
-    ${G.cells.size ? `<div class="gx-ctl gx-ctl2"><button class="btn" data-act="g-save">Guardar como labor</button><button class="btn" data-act="g-reset">Borrar lo trabajado</button></div>` : ""}
+    ${laborAMedias() ? `<div class="gx-ctl gx-ctl2"><button class="btn ${G.run ? "" : "primary"}" data-act="g-save">✓ Terminar labor${typeof parteAbierto === "function" && parteAbierto() ? " y añadir al parte" : " y guardar"}</button><button class="btn" data-act="g-reset">Borrar lo trabajado</button></div>` : ""}
   </div>
   <div class="gx-pasos">
     <section class="panel gx-paso"><h3><span class="gx-n">1</span> ¿Dónde vas a trabajar?</h3>
@@ -300,6 +343,12 @@ TABS.guia = {title: "Guiado", render(){
       </details>
       ${G.A && G.B && !G.lineaId ? `<div class="toolbar"><input id="gNom" type="text" placeholder="Nombre para guardarla" style="flex:1 1 140px" aria-label="Nombre de la línea"><button class="btn" data-act="g-guardar-linea">Guardar línea</button></div>` : ""}
       ${ord.length ? `<h4 class="gx-h4">Líneas guardadas</h4><ul class="alerts">${ord.map(l=>`<li style="border-left-color:var(--guiado)"><div><strong>${esc(l.nombre)}</strong><small>${esc(refName("parcelas",l.parcela)||"Sin parcela")} · ${fnum(l.ancho)} m</small></div><span class="when"><button class="btn" data-act="g-usar" data-id="${l.id}">Usar</button> <button class="btn" data-act="g-borrar-linea" data-id="${l.id}" aria-label="Borrar">×</button></span></li>`).join("")}</ul>` : ""}
+    </section>
+    <section class="panel gx-paso"><h3><span class="gx-n">4</span> Horas y parte del día</h3>
+      <div class="fld chk"><input type="checkbox" id="gAuto" ${G.autoPausa ? "checked" : ""}><label for="gAuto">Parar el contador si el tractor está quieto</label></div>
+      <div class="fld"><label for="gAutoMin">Quieto más de</label><select id="gAutoMin" ${G.autoPausa ? "" : "disabled"}>${[1, 2, 3, 5, 10].map(v => `<option value="${v}" ${v === G.autoMin ? "selected" : ""}>${v} min</option>`).join("")}</select></div>
+      <p class="muted gx-nota">Con «⏸ Pausar» lo paras tú a mano. Al volver a moverte sigue solo. Si cruzas a otra parcela, al terminar se guarda una labor en cada una con sus horas y hectáreas.</p>
+      ${typeof parteGuiado === "function" ? parteGuiado() : ""}
     </section>
   </div>
   <p class="muted gx-nota">La precisión depende del GPS: un móvil da unos 2 a 5 m, suficiente para abonar o tratar con apero ancho. Para sembrar o trabajar con anchos pequeños hace falta un receptor externo con corrección RTK o SBAS. Para ver la foto sin cobertura, descárgala antes en «Mapas de parcelas».</p>`;
@@ -398,7 +447,9 @@ document.addEventListener("click", e => {
   if (!a.startsWith("g-")) return;
   if (a === "g-start") startGPS();
   else if (a === "g-sim") simular();
-  else if (a === "g-stop") pararGuiado();
+  else if (a === "g-stop") { pararGuiado(); if (laborAMedias()) toast("Parado. Puedes seguir más tarde o terminar la labor"); }
+  else if (a === "g-pausa") { cronoPausar("manual"); render(); toast("⏸ Contador en pausa"); }
+  else if (a === "g-seguir") { cronoSeguir(); render(); toast("▶ El contador sigue"); }
   else if (a === "g-apl") { G.aplicando = !G.aplicando; render(); }
   else if (a === "g-A") marcar("A");
   else if (a === "g-B") marcar("B");
@@ -411,18 +462,11 @@ document.addEventListener("click", e => {
   else if (a === "g-arriba") { G.arriba = !G.arriba; gSave(); render(); }
   else if (a === "g-capa") { const k = Object.keys(CAPAS); G.capa = k[(k.indexOf(G.capa) + 1) % k.length]; gSave(); render(); toast(`Fondo: ${CAPAS[G.capa]}`); }
   else if (a === "g-full") pantallaCompleta(!G.full);
-  else if (a === "g-reset") { borrarCobertura(); G.t0 = G.run ? Date.now() : null; render(); }
+  else if (a === "g-reset") { borrarCobertura(); render(); }
   else if (a === "g-guardar-linea") { const nom = $("#gNom").value.trim() || `${refName("parcelas", G.parcela) || "Línea"} ${DB.lineas.length+1}`; const l = {id:uid(), nombre:nom, parcela:G.parcela, ancho:G.ancho, a:G.A, b:G.B, _u:now()}; DB.lineas.push(l); G.lineaId = l.id; gSave(); save(); render(); toast("Línea guardada"); }
   else if (a === "g-usar") { const l = DB.lineas.find(x=>x.id===el.dataset.id); if (!l) return; Object.assign(G, {A:l.a, B:l.b, ancho:Number(l.ancho), parcela:l.parcela||"", lineaId:l.id, lado:-1, pasadas:new Set(), pan:[0, 0]}); gSave(); render(); toast(`Usando ${l.nombre}`); }
   else if (a === "g-borrar-linea") { DB.lineas = DB.lineas.filter(x=>x.id!==el.dataset.id); tomb(el.dataset.id); if (G.lineaId === el.dataset.id) G.lineaId = ""; save(); render(); }
-  else if (a === "g-save") {
-    pantallaCompleta(false);
-    const ha = haCubiertas(), h = G.t0 ? (Date.now()-G.t0)/3600000 : 0, sol = G.bruto ? Math.round(Math.max(0, 1-ha*10000/G.bruto)*100) : 0;
-    const desc = `Guiado GPS${G.sim?" (simulación)":""}: ${fnum(Math.round(ha*100)/100)} ha trabajadas, ancho ${fnum(G.ancho)} m, ${G.pasadas.size} pasadas, solape ${sol} %`;
-    openForm("labores");
-    const set = (k, v) => { const f = $(`#f_${k}`); if (f) f.value = v; };
-    set("parcela", G.parcela); set("horas", Math.round(h*100)/100); set("descripcion", desc);
-  }
+  else if (a === "g-save") { pantallaCompleta(false); dialogoLabor(); }
 });
 /* Ajusta el zoom para ver entera la parcela elegida */
 function encuadrar(){
@@ -438,6 +482,8 @@ function pantallaCompleta(on){
 }
 document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement && G.full && UI.mod === "guiado") { G.full = false; render(); } });
 document.addEventListener("change", e => {
+  if (e.target.id === "gAuto") { G.autoPausa = e.target.checked; G.ultMov = Date.now(); gSave(); render(); }
+  if (e.target.id === "gAutoMin") { G.autoMin = Number(e.target.value) || 2; gSave(); }
   if (e.target.id === "gAncho") { const v = Number(e.target.value); if (v > 0) { G.ancho = v; gSave(); render(); } }
   if (e.target.id === "gParc") { G.parcela = e.target.value; G.lado = -1; gSave(); if (!G.pos && parcG(G.parcela)) { if (!G.A || !G.B) ladoLinea(0, true); render(); encuadrar(); pintar(); } else render(); }
   if (e.target.id === "gmFile" && e.target.files[0]) mapasFichero(e.target.files[0]);
@@ -446,3 +492,60 @@ window.addEventListener("resize", () => { if ($("#gCanvas")) pintar(); });
 /* Al salir del módulo se para el GPS */
 const _render1 = render;
 render = function(){ if (UI.mod !== "guiado") { if (G.run) pararGuiado(true); if (G.full) { G.full = false; try { document.fullscreenElement && document.exitFullscreen(); } catch(e) {} } } _render1(); };
+
+/* ---- Terminar la labor: una por parcela pisada, con sus horas y hectáreas; se añade al parte abierto ---- */
+function repartoParcelas(){
+  const net = haCubiertas(), f = G.bruto ? net*10000/G.bruto : 1, tot = cronoMs();
+  const ok = id => id && DB.parcelas.some(p => p.id === id);
+  let R = [...new Set([...Object.keys(G.aParc), ...Object.keys(G.tParc)])].filter(ok).map(id => ({id, ha:(G.aParc[id]||0)*f/10000, ms:G.tParc[id]||0}))
+    .filter(r => r.ha >= 0.02 || r.ms >= 180000).sort((a, b) => b.ha - a.ha);
+  if (!R.length) R = [{id:ok(G.parcela) ? G.parcela : "", ha:net, ms:tot}];
+  // El tiempo fuera de parcela (caminos, vueltas) se reparte en proporción
+  const dentro = R.reduce((s, r) => s + r.ms, 0), resto = Math.max(0, tot - dentro);
+  R.forEach(r => r.ms += dentro ? resto * r.ms / dentro : resto / R.length);
+  if (R.length === 1) R[0].ha = net;
+  return R;
+}
+const r2 = v => Math.round(v*100)/100;
+const hora = t => t ? new Date(t).toTimeString().slice(0, 5) : "";
+function dialogoLabor(){
+  pararGuiado(true); render();
+  const R = repartoParcelas(), ha = haCubiertas(), ms = cronoMs(), sol = G.bruto ? Math.round(Math.max(0, 1-ha*10000/G.bruto)*100) : 0;
+  const pa = typeof parteAbierto === "function" ? parteAbierto() : null, tipos = S.labores.fields.find(f => f.k === "tipo").o;
+  const maq = pa?.maquina ? refName("maquinaria", pa.maquina) : (DB.labores.filter(l => l.maquinaria).slice(-1)[0]?.maquinaria || "");
+  const desc = `Guiado GPS${G.fueSim ? " (simulación)" : ""}: ancho ${fnum(G.ancho)} m, ${G.pasadas.size} pasadas, solape ${sol} %`;
+  const optP = v => `<option value=""></option>${DB.parcelas.map(p => `<option value="${p.id}" ${p.id === v ? "selected" : ""}>${esc(p.nombre)}</option>`).join("")}`;
+  const dlg = $("#dlg");
+  dlg.innerHTML = `<form class="dlg" id="glFrm" novalidate>
+    <header><h2>Terminar labor</h2><button type="button" class="x" data-act="close" aria-label="Cerrar">×</button></header>
+    <div class="body" style="grid-template-columns:1fr">
+      <div class="gl-res"><div><b>${fmtCrono(ms)}</b><span>horas</span></div><div><b>${fnum(r2(ha))}</b><span>ha</span></div><div><b>${G.pasadas.size}</b><span>pasadas</span></div><div><b>${sol} %</b><span>solape</span></div></div>
+      <p class="muted gx-nota" style="margin:0">Desde las ${hora(G.crono.ini)} hasta las ${hora(G.crono.fin || Date.now())}. Las pausas no cuentan.</p>
+      <div class="fld"><label for="gl_tipo">Labor *</label><select id="gl_tipo">${tipos.map(o => `<option ${o === (G.tipo || "Laboreo") ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></div>
+      <div class="fld"><label for="gl_maq">Maquinaria</label><input id="gl_maq" value="${esc(maq)}"></div>
+      <div class="fld full"><label>${R.length > 1 ? `Has trabajado en ${R.length} parcelas: se guarda una labor en cada una` : "Parcela"}</label>
+        <table class="gl-tab"><thead><tr><th>Parcela</th><th>ha</th><th>Horas</th></tr></thead><tbody>
+        ${R.map((r, i) => `<tr><td><select data-gl="p" aria-label="Parcela ${i+1}">${optP(r.id)}</select></td><td><input data-gl="ha" type="number" step="0.01" inputmode="decimal" value="${r2(r.ha)}" aria-label="Hectáreas"></td><td><input data-gl="h" type="number" step="0.01" inputmode="decimal" value="${r2(r.ms/3600000)}" aria-label="Horas"></td></tr>`).join("")}
+        </tbody></table></div>
+      <div class="fld full"><label for="gl_desc">Descripción</label><textarea id="gl_desc">${esc(desc)}</textarea></div>
+      ${pa ? `<div class="fld chk full"><input type="checkbox" id="gl_parte" checked><label for="gl_parte">Añadir al parte abierto: <b>Parte ${esc(pa.numero||"")}</b> · ${esc(refName("trabajadores", pa.trabajador))}</label></div>`
+        : DB.trabajadores.length ? `<div class="fld chk full"><input type="checkbox" id="gl_abrir" ${DB._meta.parte?.auto ? "checked" : ""}><label for="gl_abrir">Abrir el parte de hoy y añadirla</label></div>` : ""}
+    </div>
+    <footer><button type="button" class="btn" data-act="close">Seguir más tarde</button><button type="submit" class="btn primary">Guardar labor</button></footer></form>`;
+  if (!dlg.open) dlg.showModal();
+}
+document.addEventListener("submit", e => {
+  if (e.target.id !== "glFrm") return; e.preventDefault();
+  const f = e.target, filas = [...f.querySelectorAll("tbody tr")].map(tr => ({p:tr.querySelector('[data-gl="p"]').value, ha:Number(tr.querySelector('[data-gl="ha"]').value)||"", h:Number(tr.querySelector('[data-gl="h"]').value)||""}));
+  if (filas.some(r => !r.p)) return toast("Elige la parcela de cada labor");
+  let pa = typeof parteAbierto === "function" ? parteAbierto() : null;
+  if (pa && !$("#gl_parte")?.checked) pa = null;
+  if (!pa && $("#gl_abrir")?.checked) pa = abrirParte({inicio:hora(G.crono.ini)});
+  G.tipo = $("#gl_tipo").value; gSave();
+  const fecha = G.crono.ini ? new Date(G.crono.ini - new Date().getTimezoneOffset()*6e4).toISOString().slice(0, 10) : today();
+  for (const r of filas) DB.labores.push({id:uid(), fecha, parcela:r.p, tipo:G.tipo, maquinaria:$("#gl_maq").value.trim(), horas:r.h, coste:"", inicio:hora(G.crono.ini), fin:hora(G.crono.fin || Date.now()),
+    superficie:r.ha, descripcion:$("#gl_desc").value.trim(), parte:pa?.id || "", _u:now()});
+  borrarCobertura(); save(); $("#dlg").close(); render();
+  toast(`${filas.length > 1 ? `${filas.length} labores guardadas` : "Labor guardada"}${pa ? ` en el parte ${pa.numero || ""}` : ""}`);
+});
+sesLeer();

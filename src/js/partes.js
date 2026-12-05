@@ -153,11 +153,20 @@ function pdfParte(p){
     fila("Máquina", m ? `${m.nombre}${m.matricula?" · "+m.matricula:""}${m.roma?" · ROMA "+m.roma:""}` : ""), fila("Horas de máquina", m ? fnum(horasMaq(p)) : ""),
     fila("Superficie trabajada", p.superficie ? `${fnum(p.superficie)} ha` : ""),
     fila("Producto usado", pr ? `${pr.nombre}${pr.registro?" (Nº "+pr.registro+")":""} · ${fnum(p.consumo)} ${pr.unidad||""}` : ""),
-    fila("Trabajo realizado", p.trabajo), fila("Observaciones", p.notas), fila("Coste estimado", costeParte(p) ? eur.format(costeParte(p)) : "")];
+    fila("Trabajo realizado", typeof laboresDe === "function" && laboresDe(p).length ? `${laboresDe(p).length} labores (detalle abajo)` : p.trabajo), fila("Observaciones", p.notas), fila("Coste estimado", costeParte(p) ? eur.format(costeParte(p)) : "")];
   doc.autoTable({startY:33, body, theme:"grid", styles:{fontSize:10, cellPadding:2.2}, columnStyles:{0:{fontStyle:"bold", cellWidth:48, fillColor:[243,245,239]}}, margin:{left:14, right:14}});
   let y = doc.lastAutoTable.finalY + 12;
+  const L = typeof laboresDe === "function" ? laboresDe(p) : [];
+  if (L.length) {
+    doc.setFont("helvetica","bold"); doc.setFontSize(11); doc.setTextColor(...verde); doc.text("Labores del día", 14, y - 4);
+    doc.autoTable({startY:y - 2, head:[["Horario","Labor","Parcela","ha","Horas","Maquinaria","Descripción"]],
+      body:L.map(l => [l.inicio && l.fin ? `${l.inicio}-${l.fin}` : l.inicio || "", l.tipo || "", refName("parcelas", l.parcela), l.superficie ? fnum(l.superficie) : "", fnum(l.horas), l.maquinaria || "", l.descripcion || ""]),
+      foot:[["Total", `${L.length}`, "", fnum(Math.round(L.reduce((s, l) => s + Number(l.superficie||0), 0)*100)/100), fnum(Math.round(L.reduce((s, l) => s + Number(l.horas||0), 0)*100)/100), "", ""]],
+      theme:"grid", styles:{fontSize:8.5, cellPadding:1.6}, headStyles:{fillColor:verde}, footStyles:{fillColor:[233,237,226], textColor:20}, columnStyles:{6:{cellWidth:60}}, margin:{left:14, right:14}});
+    y = doc.lastAutoTable.finalY + 12;
+  }
   if (y > 240) { doc.addPage(); y = 20; }
-  doc.setFontSize(9); doc.setTextColor(60);
+  doc.setFont("helvetica","normal"); doc.setFontSize(9); doc.setTextColor(60);
   doc.text("Firma del trabajador", 14, y); doc.text("Firma del titular o encargado", 110, y);
   if (p.firma) try { doc.addImage(p.firma, "PNG", 14, y+2, 70, 26); } catch(e) {}
   doc.line(14, y+30, 90, y+30); doc.line(110, y+30, 186, y+30);
