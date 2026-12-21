@@ -23,20 +23,27 @@ function adjItem(a, pend){
   const pdf = kind === "pdf" || /pdf/.test(a.mime||"");
   return `<div class="adj" data-adj="${a.id}">${kind==="image" ? `<img alt="Foto" data-src="${a.id}" ${pend?`src="${a.url}"`:""}>` : pdf ? `<a class="btn" target="_blank" rel="noopener" data-src="${a.id}" ${pend?`href="${a.url}"`:""}>📄 Ver PDF</a>` : `<audio controls preload="none" data-src="${a.id}" ${pend?`src="${a.url}"`:""}></audio>`}<button type="button" class="x" data-act="adj-del" data-id="${a.id}" aria-label="Quitar">×</button></div>`;
 }
+/* Hueco de un adjunto guardado mientras se lee del dispositivo */
+function adjHueco(id){ return `<div class="adj" data-adj="${id}"><small class="muted">Cargando…</small><button type="button" class="x" data-act="adj-del" data-id="${id}" aria-label="Quitar">×</button></div>`; }
 FORM_EXTRA.push({
   html(t, r){
     if (!CON_ADJ.includes(t)) return "";
     adjPend = {keep:[...(r?._adj||[])], add:[], del:[]};
     return `<div class="fld full"><label>Fotos y notas de voz</label>
-      <div class="adj-list" id="adjList">${adjPend.keep.map(id=>adjItem({id})).join("")}</div>
+      <div class="adj-list" id="adjList">${adjPend.keep.map(adjHueco).join("")}</div>
       <div class="toolbar"><label class="btn" for="adjFoto" style="cursor:pointer">📷 Añadir foto</label><input type="file" id="adjFoto" accept="image/*" capture="environment" multiple hidden>
       <button type="button" class="btn" data-act="adj-rec" id="adjRec">🎙 Grabar nota de voz</button><span class="muted" id="adjRecT"></span></div></div>`;
   },
   async mount(t){
     if (!CON_ADJ.includes(t)) return;
-    for (const el of document.querySelectorAll("#adjList [data-src]")) { const u = await adjURL(el.dataset.src); if (u) { if (el.tagName === "A") el.href = u; else el.src = u; } else el.closest(".adj").insertAdjacentHTML("beforeend", `<small class="muted">No está en este dispositivo</small>`); }
-    // Las fotos guardadas sin audio se muestran por tipo real
-    for (const id of adjPend.keep) { try { const f = await idbGet("files", id); if (f && f.kind !== "image") { const box = document.querySelector(`#adjList [data-adj="${id}"]`); if (box && box.querySelector("img")) box.outerHTML = adjItem({id, kind:f.kind, url:await adjURL(id)}, true); } } catch(e) {} }
+    // El registro solo guarda los ids: el tipo (foto, PDF o audio) se sabe al leer cada archivo
+    for (const id of [...adjPend.keep]) {
+      let f = null, url = null;
+      try { f = await idbGet("files", id); url = f && await adjURL(id); } catch(e) {}
+      const box = document.querySelector(`#adjList [data-adj="${id}"]`); if (!box) continue;
+      if (url) box.outerHTML = adjItem({id, kind:f.kind, mime:f.mime || f.blob.type, url}, true);
+      else box.querySelector("small").textContent = "No está en este dispositivo";
+    }
   },
   collect(t, r){
     if (!CON_ADJ.includes(t) || !adjPend) return;
